@@ -1,6 +1,6 @@
-library(tidyverse) 
+library(tidyverse)
 library(readxl)
-library(sandwich)    
+library(sandwich)
 library(lmtest)
 library(broom)
 
@@ -17,7 +17,7 @@ allSheets <- sheetNames %>%
   set_names() %>% # Sets the names of the list elements to be the sheet names
   map(~ read_excel(path = filePath, sheet = .x))
 cleanNames <- function(df) rename_with(df, ~ str_trim(str_replace_all(.x, "\u00a0", " ")))
-allSheets  <- map(allSheets, cleanNames)
+allSheets <- map(allSheets, cleanNames)
 
 # Clean every table
 
@@ -29,13 +29,13 @@ cleanAllTables <- function() {
         str_trim() %>%
         as.numeric() / 100
     )
-  
+
   cleanTariffs <- allSheets$`Tariff rate` %>%
     mutate(Year = make_date(year = Year), Tariff = `Average Tariff`)
-  
+
   cleanSpending <- allSheets$`Government Spending` %>% # Quarterly government spending
     mutate(Date = ymd(observation_date), Spending = FGEXPND)
-  
+
   # Convert the numeric date to a proper R date
   cleanInterest <- read_excel(filePath, sheet = "Interest Rate", col_types = "text") %>%
     transmute(
@@ -46,34 +46,36 @@ cleanAllTables <- function() {
       ),
       interestRate = as.numeric(DFF) / 100
     )
-  
+
   stopifnot(
     !any(is.na(cleanInterest$Date)),
     all(diff(cleanInterest$Date) > 0),
     min(cleanInterest$Date) == as.Date("1954-07-01")
   )
-  
+
   cleanTradeBalance <- allSheets$`Trade Balance` %>%
     mutate(Date = ymd(observation_date), Balance = BOPGSTB)
-  
+
   cleanCPI <- allSheets$`CPI Index` %>%
     mutate(Date = ymd(observation_date), CPI = CPIAUCSL)
-  
+
   cleanVolatility <- allSheets$VIX %>%
     mutate(Date = mdy(Date), Volatility = Open)
-  
+
   cleanTaxReceipts <- allSheets$`Quarterly Tariff Receipts` %>%
     mutate(Date = ymd(observation_date), taxReceipts = Receipt)
-  
+
   cleanFamaFrench <- allSheets$`Fama French` %>%
     rename(date = 1) %>%
-    mutate(Date = ymd(paste0(date, "01")),
-           Mkt_RF = `Mkt-RF` / 100,
-           SMB = SMB / 100,
-           HML = HML / 100,
-           RF = RF / 100) %>%
+    mutate(
+      Date = ymd(paste0(date, "01")),
+      Mkt_RF = `Mkt-RF` / 100,
+      SMB = SMB / 100,
+      HML = HML / 100,
+      RF = RF / 100
+    ) %>%
     select(Date, Mkt_RF, SMB, HML, RF)
-  
+
   cleanTables <- list(
     inflation = cleanInflation,
     tariffs = cleanTariffs,
@@ -85,9 +87,8 @@ cleanAllTables <- function() {
     taxReceipts = cleanTaxReceipts,
     famaFrench = cleanFamaFrench
   )
-  
+
   return(cleanTables)
-  
 }
 
 allCleanTables <- cleanAllTables()
@@ -97,18 +98,17 @@ allCleanTables <- cleanAllTables()
 # Join and clean ETF with clean tables
 
 finalizeTables <- function(ETF) {
-  
   cleanTables <- allCleanTables
-  
-  cleanETF <- ETF %>% #Load ETF
+
+  cleanETF <- ETF %>% # Load ETF
     mutate(
       Date = mdy(Date),
-      Price = as.numeric(`Adj Close`),        
+      Price = as.numeric(`Adj Close`),
       Year = make_date(year = year(Date))
     ) %>%
     select(Date, Price, Year)
-  
-  finalTable <- cleanETF %>% #Add Inflation and Tariffs
+
+  finalTable <- cleanETF %>% # Add Inflation and Tariffs
     left_join(y = cleanTables$CPI, by = "Date") %>%
     left_join(y = cleanTables$inflation, by = "Date") %>%
     left_join(y = cleanTables$tariffs, by = "Year") %>%
@@ -118,7 +118,6 @@ finalizeTables <- function(ETF) {
     left_join(y = cleanTables$Volatility, by = "Date") %>%
     left_join(y = cleanTables$taxReceipts, by = "Date") %>%
     left_join(y = cleanTables$famaFrench, by = "Date") %>%
-    
     # Arrange and fill NAs where there was no data to match based on the last obtained value.
     # For example, if there is an inflation value for November 1st, but not November 2nd, to use the November 1st value
     arrange(Date) %>%
@@ -129,20 +128,18 @@ finalizeTables <- function(ETF) {
     fill(interestRate, .direction = "down") %>%
     fill(Balance, .direction = "down") %>%
     fill(Volatility, .direction = "down") %>%
-    fill(taxReceipts, .direction = "down")%>%
-    fill(Mkt_RF, .direction = "down") %>%     
+    fill(taxReceipts, .direction = "down") %>%
+    fill(Mkt_RF, .direction = "down") %>%
     fill(SMB, .direction = "down") %>%
     fill(HML, .direction = "down") %>%
     fill(RF, .direction = "down") %>%
-      
+    mutate(MonthID = floor_date(Date, "month")) %>%
+    group_by(MonthID) %>%
+    filter(Date == max(Date)) %>%
+    ungroup() %>%
+    select(-MonthID) %>%
+    # ---------------------------------------------------------------
 
-      mutate(MonthID = floor_date(Date, "month")) %>% 
-      group_by(MonthID) %>%                           
-      filter(Date == max(Date)) %>%                   
-      ungroup() %>%                                   
-      select(-MonthID) %>%                           
-      # ---------------------------------------------------------------
-    
     mutate(
       latestCPI = last(CPI, na_rm = TRUE),
       adjustedPrice = Price * (latestCPI / CPI),
@@ -174,31 +171,33 @@ toQuarterly <- function(tbl) {
     mutate(Quarter = floor_date(Date, "quarter")) %>%
     group_by(Quarter) %>%
     summarise(
-      Date            = last(Date),
-      adjustedPrice   = last(adjustedPrice),      # quarter-end price
-      Tariff          = last(Tariff),
-      govtSpending    = last(govtSpending),
-      interestRate    = last(interestRate),
-      Inflation       = last(Inflation),
+      Date = last(Date),
+      adjustedPrice = last(adjustedPrice), # quarter-end price
+      Tariff = last(Tariff),
+      govtSpending = last(govtSpending),
+      interestRate = last(interestRate),
+      Inflation = last(Inflation),
       adjustedBalance = last(adjustedBalance),
-      taxReceipts     = last(taxReceipts),
-      Volatility      = last(Volatility),
-      Mkt_RF = expm1(sum(log1p(Mkt_RF))),         # compound the three monthly factor returns
-      SMB    = expm1(sum(log1p(SMB))),
-      HML    = expm1(sum(log1p(HML))),
-      RF     = expm1(sum(log1p(RF))),
+      taxReceipts = last(taxReceipts),
+      Volatility = last(Volatility),
+      Mkt_RF = expm1(sum(log1p(Mkt_RF))), # compound the three monthly factor returns
+      SMB = expm1(sum(log1p(SMB))),
+      HML = expm1(sum(log1p(HML))),
+      RF = expm1(sum(log1p(RF))),
       nMonths = n(),
       .groups = "drop"
     ) %>%
-    filter(nMonths == 3) %>%                      # drop partial quarters at the sample edges
+    filter(nMonths == 3) %>% # drop partial quarters at the sample edges
     select(-Quarter, -nMonths)
 }
 
 
 # Function to model every ETF based on model function
 
-modelEveryETF <- function(modelType, ETFs = c("XLC","XLY","XLP","XLE","XLF","XLV",
-                                              "XLI","XLB","XLRE","XLK","XLU"), ...) {
+modelEveryETF <- function(modelType, ETFs = c(
+                            "XLC", "XLY", "XLP", "XLE", "XLF", "XLV",
+                            "XLI", "XLB", "XLRE", "XLK", "XLU"
+                          ), ...) {
   map_dfr(ETFs, function(etf) {
     modelType(allSheets[[etf]], ...) %>% mutate(ETF = etf, .before = 1)
   })
@@ -220,12 +219,13 @@ createPerformanceModel <- function(ETF, freq = c("monthly", "quarterly")) {
       adjustedBalance = calculateLogReturn(adjustedBalance, lag(adjustedBalance)),
       taxReceipts = calculateLogReturn(taxReceipts, lag(taxReceipts)),
       Volatility = calculateChange(Volatility, lag(Volatility)),
-      Inflation = calculateChange(Inflation, lag(Inflation)))
-  
+      Inflation = calculateChange(Inflation, lag(Inflation))
+    )
+
   ETFModel <- launchModel(tableForModel)
-  
+
   # Return summary of Models
-  
+
   modelSummary <- summarizeModel(ETFModel, nwLag = nwLag)
   return(modelSummary)
 }
@@ -238,17 +238,19 @@ calculateLogReturn <- function(currentPrice, oldPrice) {
 # Formula to calculate absolute changes in factors
 
 calculateChange <- function(currentPrice, oldPrice) {
-  change = currentPrice - oldPrice
+  change <- currentPrice - oldPrice
   return(change)
 }
 
 # Function to create models
 
 launchModel <- function(table) {
-  ETFModel <- lm(adjustedPrice ~ Tariff + govtSpending + interestRate + 
-                   adjustedBalance + Volatility + taxReceipts + Inflation + Mkt_RF + SMB + HML,
-                 table) # Linear model, 
-  
+  ETFModel <- lm(
+    adjustedPrice ~ Tariff + govtSpending + interestRate +
+      adjustedBalance + Volatility + taxReceipts + Inflation + Mkt_RF + SMB + HML,
+    table
+  ) # Linear model,
+
   return(ETFModel)
 }
 
@@ -257,10 +259,12 @@ launchModel <- function(table) {
 
 summarizeModel <- function(model, nwLag = 3) {
   ct <- coeftest(model, vcov = NeweyWest(model, lag = nwLag, prewhite = FALSE))
-  tidy(ct) %>%                                  # term, estimate, std.error, statistic, p.value
+  tidy(ct) %>% # term, estimate, std.error, statistic, p.value
     filter(term != "(Intercept)") %>%
-    mutate(R2 = summary(model)$r.squared,
-           n  = nobs(model))
+    mutate(
+      R2 = summary(model)$r.squared,
+      n = nobs(model)
+    )
 }
 
 # Long: one row per ETF x term. Filter to whatever you're looking at.
@@ -283,15 +287,18 @@ longTable(allPerformanceModels, "interestRate")
 
 wideTable(allPerformanceModels)
 
-quarterlyModels <- modelEveryETF(createPerformanceModel,  ETFs = c("XLY","XLP","XLE","XLF","XLV","XLI","XLB","XLK","XLU"),
-                                 freq = "quarterly")
+quarterlyModels <- modelEveryETF(createPerformanceModel,
+  ETFs = c("XLY", "XLP", "XLE", "XLF", "XLV", "XLI", "XLB", "XLK", "XLU"),
+  freq = "quarterly"
+)
 
 longTable(quarterlyModels, "interestRate")
 
 wideTable(quarterlyModels)
 
 # --- One-off influence check on the quarterly Energy model ---
-xleQ <- finalizeTables(allSheets$XLE) %>% toQuarterly() %>%
+xleQ <- finalizeTables(allSheets$XLE) %>%
+  toQuarterly() %>%
   mutate(
     adjustedPrice   = calculateLogReturn(adjustedPrice, lag(adjustedPrice)) - RF,
     Tariff          = calculateChange(Tariff, lag(Tariff)),
@@ -301,7 +308,8 @@ xleQ <- finalizeTables(allSheets$XLE) %>% toQuarterly() %>%
     taxReceipts     = calculateLogReturn(taxReceipts, lag(taxReceipts)),
     Volatility      = calculateChange(Volatility, lag(Volatility)),
     Inflation       = calculateChange(Inflation, lag(Inflation))
-  ) %>% drop_na()
+  ) %>%
+  drop_na()
 
 xleModel <- launchModel(xleQ)
 
@@ -319,6 +327,6 @@ summarizeModel(xleNo2020, nwLag = 1) %>%
 
 dir.create("../output", showWarnings = FALSE)
 write_csv(wideTable(allPerformanceModels), "../output/monthly_results.csv")
-write_csv(wideTable(quarterlyModels),      "../output/quarterly_results.csv")
+write_csv(wideTable(quarterlyModels), "../output/quarterly_results.csv")
 
 source("plots.R")
